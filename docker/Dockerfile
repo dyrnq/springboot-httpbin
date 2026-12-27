@@ -1,6 +1,6 @@
 ARG BASE_IMAGE
 
-FROM ${BASE_IMAGE:-eclipse-temurin:21.0.4_7-jre-noble}
+FROM ${BASE_IMAGE:-eclipse-temurin:21.0.13_9-jre-noble}
 ARG JAR_FILE=target/*.jar
 WORKDIR /app
 COPY docker/docker-entrypoint.sh /usr/local/bin/

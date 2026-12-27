@@ -33,8 +33,8 @@ fi
 ./h.sh --arg "-j" -m GET     -l "etag/etagetagetagetagetag"
 ./h.sh --arg "-j" -m GET     -l "etag/etagetagetagetagetag" -d "If-Match:etagetagetagetagetag"
 ./h.sh --arg "-j" -m GET     -l "etag/etagetagetagetagetag" -d "If-None-Match:-"
-./h.sh --arg "-j" -m GET     -l "response-headers?freeform="
-./h.sh --arg "-j" -m POST    -l "response-headers?freeform=hello"
+./h.sh --arg "-j" -m GET     -l "response-headers" -d "freeform=helloworld search==httpie Content-Type==text/plain;charset=UTF-8"
+./h.sh --arg "-j" -m POST    -l "response-headers" -d "key==value search==httpie"
 
 
 ./h.sh --arg "-j" -m GET     -l "deny"
@@ -60,7 +60,7 @@ fi
 ./h.sh --arg "-j" -m GET     -l "cookies" --session /tmp/mysession
 ./h.sh --arg "-j" -m GET     -l "cookies/set?freeform=base64" --session /tmp/mysession
 ./h.sh --arg "-j" -m GET     -l "cookies/set/jenkins/v1999" --session /tmp/mysession
-
+./h.sh --arg "-j" -m GET     -l "cookies/delete?freeform" --session /tmp/mysession
 
 
 
@@ -85,7 +85,13 @@ fi
 ./h.sh --arg "-j" -m PATCH    -l "anything" -d "value=hello test=你好 公司=微软"
 ./h.sh --arg "-j" -m PUT      -l "anything" -d "value=hello test=你好 公司=微软"
 
-
+file=$(mktemp)
+echo "hello" >> "${file}"
+echo "你好" >> "${file}"
+echo "こんにちは" >> "${file}"
+echo "안녕하세요" >> "${file}"
+./h.sh --arg "--multipart"    -l "anything" -d "value=hello test=你好 公司=微软 file=@${file}" -m POST
+./h.sh --arg "--multipart"    -l "post"     -d "value=hello test=你好 公司=微软 file=@${file}" -m POST
 
 
 for img in "relative-redirect/1" "absolute-redirect/1" ;do
