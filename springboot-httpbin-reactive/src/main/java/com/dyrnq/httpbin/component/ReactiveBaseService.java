@@ -63,6 +63,15 @@ public class ReactiveBaseService {
     @Value("${openapi.springboot-httpbin.base-path:}")
     private String openapiControllerBasePath;
 
+    /**
+     * Whether the {@code X-Forwarded-*} headers of a reverse proxy may be
+     * trusted when the externally visible URL is reconstructed. Off by
+     * default: a client could otherwise pretend to be any host, which would
+     * turn the redirect endpoints into an open redirect.
+     */
+    @Value("${httpbin.proxy-headers.enabled:false}")
+    private boolean proxyHeadersEnabled;
+
     // =========================================================================
     // Body reading
     // =========================================================================
@@ -210,10 +219,21 @@ public class ReactiveBaseService {
      */
     public String getFullURL(ServerWebExchange exchange) {
         URI uri = exchange.getRequest().getURI();
-        StringBuilder url = new StringBuilder();
-        url.append(uri.getScheme()).append("://")
-           .append(uri.getAuthority())
-           .append(uri.getRawPath());
+        if (!proxyHeadersEnabled) {
+            StringBuilder url = new StringBuilder();
+            url.append(uri.getScheme()).append("://")
+               .append(uri.getAuthority())
+               .append(uri.getRawPath());
+            if (uri.getRawQuery() != null) {
+                url.append('?').append(uri.getRawQuery());
+            }
+            return url.toString();
+        }
+
+        String scheme = getScheme(exchange);
+        StringBuilder url = new StringBuilder(
+                ForwardedHeaders.baseUrl(scheme, getForwardedHost(exchange, uri), getForwardedPort(exchange, scheme, uri)));
+        url.append(ForwardedHeaders.applyPrefix(uri.getRawPath(), getForwardedPrefix(exchange)));
         if (uri.getRawQuery() != null) {
             url.append('?').append(uri.getRawQuery());
         }
@@ -243,11 +263,77 @@ public class ReactiveBaseService {
      */
     public String getScheme(ServerWebExchange exchange) {
         HttpHeaders headers = exchange.getRequest().getHeaders();
-        String scheme = headers.getFirst("X-Forwarded-Proto");
+        String scheme = headers.getFirst(ForwardedHeaders.PROTO);
+        if (scheme != null) {
+            // only the first proxy of a chain is of interest
+            int comma = scheme.indexOf(',');
+            if (comma >= 0) {
+                scheme = scheme.substring(0, comma).trim();
+            }
+        }
         if (scheme == null || scheme.isEmpty() || "unknown".equalsIgnoreCase(scheme)) {
             return exchange.getRequest().getURI().getScheme();
         }
         return scheme;
+    }
+
+    /**
+     * The path prefix a reverse proxy stripped off the request
+     * ({@code X-Forwarded-Prefix}), or an empty string.
+     */
+    public String getForwardedPrefix(ServerWebExchange exchange) {
+        if (!proxyHeadersEnabled) {
+            return "";
+        }
+        return ForwardedHeaders.prefix(exchange.getRequest().getHeaders().getFirst(ForwardedHeaders.PREFIX));
+    }
+
+    /**
+     * The host the client addressed ({@code X-Forwarded-Host}), falling back
+     * to the host the request was addressed to.
+     */
+    public String getForwardedHost(ServerWebExchange exchange, URI uri) {
+        if (!proxyHeadersEnabled) {
+            return uri.getHost() != null ? uri.getHost() : uri.getAuthority();
+        }
+        String host = ForwardedHeaders.host(exchange.getRequest().getHeaders().getFirst(ForwardedHeaders.HOST));
+        if (host != null) {
+            return host;
+        }
+        return uri.getHost() != null ? uri.getHost() : uri.getAuthority();
+    }
+
+    /**
+     * The port the client addressed ({@code X-Forwarded-Port}, or the port
+     * embedded in {@code X-Forwarded-Host}), falling back to the port the
+     * request arrived on.
+     *
+     * <p>A forwarded scheme invalidates the port the request arrived on —
+     * the default port of the new scheme applies instead.
+     */
+    public int getForwardedPort(ServerWebExchange exchange, String scheme, URI uri) {
+        if (!proxyHeadersEnabled) {
+            return uri.getPort();
+        }
+        HttpHeaders headers = exchange.getRequest().getHeaders();
+        // a URI without an explicit port reports -1, which means "the
+        // default port of the scheme"
+        Integer port = hasForwardedProto(headers) ? null : (uri.getPort() != -1 ? uri.getPort() : null);
+        String hostHeader = headers.getFirst(ForwardedHeaders.HOST);
+        if (hostHeader != null && !hostHeader.trim().isEmpty()) {
+            // an explicit host invalidates the port the request arrived on
+            port = ForwardedHeaders.hostPort(hostHeader);
+        }
+        Integer forwardedPort = ForwardedHeaders.parsePort(headers.getFirst(ForwardedHeaders.PORT));
+        if (forwardedPort != null) {
+            port = forwardedPort;
+        }
+        return port != null ? port : ForwardedHeaders.defaultPort(scheme);
+    }
+
+    private boolean hasForwardedProto(HttpHeaders headers) {
+        String proto = headers.getFirst(ForwardedHeaders.PROTO);
+        return proto != null && !proto.isEmpty() && !"unknown".equalsIgnoreCase(proto.trim());
     }
 
     private static String firstNonEmptyHeader(HttpHeaders headers, String... names) {
@@ -314,9 +400,20 @@ public class ReactiveBaseService {
             if (!Strings.isNullOrEmpty(openapiControllerBasePath)) {
                 fullLocation = openapiControllerBasePath.replaceAll("/$", "") + location;
             }
+            if (proxyHeadersEnabled) {
+                // the proxy may have stripped a prefix off the request path,
+                // so the redirect target has to carry it as well
+                fullLocation = ForwardedHeaders.applyPrefix(fullLocation, getForwardedPrefix(exchange));
+            }
             if (absolute) {
                 URI uri = exchange.getRequest().getURI();
-                fullLocation = uri.getScheme() + "://" + uri.getAuthority() + fullLocation;
+                if (proxyHeadersEnabled) {
+                    String scheme = getScheme(exchange);
+                    fullLocation = ForwardedHeaders.baseUrl(scheme, getForwardedHost(exchange, uri),
+                            getForwardedPort(exchange, scheme, uri)) + fullLocation;
+                } else {
+                    fullLocation = uri.getScheme() + "://" + uri.getAuthority() + fullLocation;
+                }
             }
         }
         logger.debug("location={}, fullLocation={}", location, fullLocation);
