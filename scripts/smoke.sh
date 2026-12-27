@@ -99,6 +99,19 @@ expect_body_contains() {
   fi
 }
 
+# expect_location <expected> <label>
+expect_location() {
+  local expected="$1" label="$2"
+  local actual
+  actual=$(grep -i '^location:' /tmp/.smoke.headers | head -n1 \
+          | sed 's/^[Ll]ocation:[[:space:]]*//' | tr -d '\r')
+  if [ "$actual" = "$expected" ]; then
+    log_pass "${label} (Location == '${expected}')"
+  else
+    log_fail "${label} (Location expected '${expected}' got '${actual}')"
+  fi
+}
+
 # Smoke-test a port by running all checks against it.
 smoke_port() {
   local port="$1" label="$2"
@@ -270,6 +283,54 @@ smoke_port() {
     "${label}: preflight allows PUT"
   expect_header 'Access-Control-Allow-Headers' 'X-Custom' \
     "${label}: preflight echoes requested headers"
+
+  section "${label} — Reverse proxy headers (X-Forwarded-*)"
+
+  # An httpbin has to show what the client actually sent, so the forwarded
+  # headers must survive in /headers no matter how the URL is rebuilt.
+  expect_status "$port" 200 "${label}: GET /headers with forwarded headers" \
+    -H 'x-forwarded-prefix: /api' -H 'x-forwarded-for: 203.0.113.7' /headers
+  expect_json_field '.headers["x-forwarded-prefix"]' '/api' \
+    "${label}: /headers echoes X-Forwarded-Prefix"
+  expect_json_field '.headers["x-forwarded-for"]' '203.0.113.7' \
+    "${label}: /headers echoes X-Forwarded-For"
+
+  # Whether the forwarded headers are used to rebuild the externally visible
+  # URL depends on httpbin.proxy-headers.enabled, which is off by default.
+  expect_status "$port" 200 "${label}: GET /get with forwarded headers" \
+    -H 'x-forwarded-proto: https' -H 'x-forwarded-host: pub.example.com' \
+    -H 'x-forwarded-port: 8443' -H 'x-forwarded-prefix: /api' /get
+  forwarded_url=$(jq -r '.url' /tmp/.smoke.body 2>/dev/null || echo '<parse-error>')
+  if [ "$forwarded_url" = 'https://pub.example.com:8443/api/get' ]; then
+    log_pass "${label}: forwarded headers rebuild the external URL"
+    proxy_headers_enabled=1
+  elif [ "$forwarded_url" = "http://127.0.0.1:${port}/get" ]; then
+    log_pass "${label}: forwarded headers ignored (proxy headers disabled)"
+    proxy_headers_enabled=0
+  else
+    log_fail "${label}: unexpected url '${forwarded_url}'"
+    proxy_headers_enabled=0
+  fi
+
+  # The redirect target has to carry the prefix of the proxy as well.
+  expect_status "$port" 302 "${label}: GET /redirect/2 with forwarded prefix" \
+    -H 'x-forwarded-prefix: /api' /redirect/2
+  if [ "$proxy_headers_enabled" = "1" ]; then
+    expect_location '/api/redirect/1' "${label}: /redirect Location carries the prefix"
+  else
+    expect_location '/redirect/1' "${label}: /redirect Location without the prefix"
+  fi
+
+  expect_status "$port" 302 "${label}: GET /absolute-redirect/1 with forwarded headers" \
+    -H 'x-forwarded-host: pub.example.com' \
+    -H 'x-forwarded-prefix: /api' /absolute-redirect/1
+  if [ "$proxy_headers_enabled" = "1" ]; then
+    expect_location 'http://pub.example.com/api/get' \
+      "${label}: /absolute-redirect Location uses the forwarded host"
+  else
+    expect_location "http://127.0.0.1:${port}/get" \
+      "${label}: /absolute-redirect Location uses the internal host"
+  fi
 }
 
 echo "${YELLOW}smoke.sh starting at $(date -Is)${RESET}"

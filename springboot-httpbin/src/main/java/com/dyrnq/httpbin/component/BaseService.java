@@ -46,6 +46,15 @@ public class BaseService {
     @Value("${openapi.springboot-httpbin.base-path:}")
     private String openapiControllerBasePath;
 
+    /**
+     * Whether the {@code X-Forwarded-*} headers of a reverse proxy may be
+     * trusted when the externally visible URL is reconstructed. Off by
+     * default: a client could otherwise pretend to be any host, which would
+     * turn the redirect endpoints into an open redirect.
+     */
+    @Value("${httpbin.proxy-headers.enabled:false}")
+    private boolean proxyHeadersEnabled;
+
     public HttpServletRequest getHttpServletRequest() {
         return httpServletRequest;
     }
@@ -60,13 +69,25 @@ public class BaseService {
     }
 
     protected String getFullURL() {
-        StringBuilder requestURL = new StringBuilder(httpServletRequest.getRequestURL().toString());
-        String queryString = httpServletRequest.getQueryString();
-        if (queryString == null) {
-            return requestURL.toString();
-        } else {
-            return requestURL.append('?').append(queryString).toString();
+        if (!proxyHeadersEnabled) {
+            StringBuilder requestURL = new StringBuilder(httpServletRequest.getRequestURL().toString());
+            String queryString = httpServletRequest.getQueryString();
+            if (queryString == null) {
+                return requestURL.toString();
+            } else {
+                return requestURL.append('?').append(queryString).toString();
+            }
         }
+
+        String scheme = getScheme();
+        StringBuilder requestURL = new StringBuilder(
+                ForwardedHeaders.baseUrl(scheme, getForwardedHost(), getForwardedPort(scheme)));
+        requestURL.append(ForwardedHeaders.applyPrefix(httpServletRequest.getRequestURI(), getForwardedPrefix()));
+        String queryString = httpServletRequest.getQueryString();
+        if (queryString != null) {
+            requestURL.append('?').append(queryString);
+        }
+        return requestURL.toString();
     }
 
     protected JSONObject mapParametersToJSON() throws JSONException {
@@ -194,7 +215,19 @@ public class BaseService {
             if (!Strings.isNullOrEmpty(openapiControllerBasePath)) {
                 location = StrUtil.removeSuffix(openapiControllerBasePath, "/") + location;
             }
-            if (absolute) {
+            if (proxyHeadersEnabled) {
+                // the proxy may have stripped a prefix off the request path,
+                // so the redirect target has to carry it as well
+                String path = ForwardedHeaders.applyPrefix(
+                        ServletUriComponentsBuilder.fromCurrentServletMapping().path(location).build().getPath(),
+                        getForwardedPrefix());
+                if (absolute) {
+                    String scheme = getScheme();
+                    fullLocation = ForwardedHeaders.baseUrl(scheme, getForwardedHost(), getForwardedPort(scheme)) + path;
+                } else {
+                    fullLocation = path;
+                }
+            } else if (absolute) {
                 fullLocation = ServletUriComponentsBuilder.fromCurrentServletMapping().path(location).scheme(getScheme()).build().toUriString();
             } else {
                 fullLocation = ServletUriComponentsBuilder.fromCurrentServletMapping().path(location).build().getPath();
@@ -348,10 +381,70 @@ public class BaseService {
     }
 
     protected String getScheme(){
-        String scheme = request.getHeader("X-Forwarded-Proto");
+        String scheme = request.getHeader(ForwardedHeaders.PROTO);
+        if (scheme != null) {
+            // only the first proxy of a chain is of interest
+            int comma = scheme.indexOf(',');
+            if (comma >= 0) {
+                scheme = scheme.substring(0, comma).trim();
+            }
+        }
         if (scheme == null || scheme.length() == 0 || "unknown".equalsIgnoreCase(scheme)) {
             scheme = getHttpServletRequest().getScheme();
         }
         return scheme;
+    }
+
+    /**
+     * The path prefix a reverse proxy stripped off the request
+     * ({@code X-Forwarded-Prefix}), or an empty string.
+     */
+    protected String getForwardedPrefix() {
+        if (!proxyHeadersEnabled) {
+            return "";
+        }
+        return ForwardedHeaders.prefix(httpServletRequest.getHeader(ForwardedHeaders.PREFIX));
+    }
+
+    /**
+     * The host the client addressed ({@code X-Forwarded-Host}), falling back
+     * to the host the request was addressed to.
+     */
+    protected String getForwardedHost() {
+        if (!proxyHeadersEnabled) {
+            return httpServletRequest.getServerName();
+        }
+        String host = ForwardedHeaders.host(httpServletRequest.getHeader(ForwardedHeaders.HOST));
+        return host != null ? host : httpServletRequest.getServerName();
+    }
+
+    /**
+     * The port the client addressed ({@code X-Forwarded-Port}, or the port
+     * embedded in {@code X-Forwarded-Host}), falling back to the port the
+     * request arrived on.
+     *
+     * <p>A forwarded scheme invalidates the port the request arrived on —
+     * the default port of the new scheme applies instead.
+     */
+    protected int getForwardedPort(String scheme) {
+        if (!proxyHeadersEnabled) {
+            return httpServletRequest.getServerPort();
+        }
+        String hostHeader = httpServletRequest.getHeader(ForwardedHeaders.HOST);
+        Integer port = hasForwardedProto() ? null : httpServletRequest.getServerPort();
+        if (hostHeader != null && !hostHeader.trim().isEmpty()) {
+            // an explicit host invalidates the port the request arrived on
+            port = ForwardedHeaders.hostPort(hostHeader);
+        }
+        Integer forwardedPort = ForwardedHeaders.parsePort(httpServletRequest.getHeader(ForwardedHeaders.PORT));
+        if (forwardedPort != null) {
+            port = forwardedPort;
+        }
+        return port != null ? port : ForwardedHeaders.defaultPort(scheme);
+    }
+
+    private boolean hasForwardedProto() {
+        String proto = httpServletRequest.getHeader(ForwardedHeaders.PROTO);
+        return proto != null && !proto.isEmpty() && !"unknown".equalsIgnoreCase(proto.trim());
     }
 }

@@ -63,10 +63,15 @@ jobs:
       # ----------------------------------------------------------------
       # 3. Start both apps in the background and run smoke tests.
       #    Logs are captured so they can be uploaded on failure.
+      #
+      #    The reverse proxy headers (X-Forwarded-*) are enabled here so
+      #    that the smoke tests cover the whole feature end to end.
+      #    smoke.sh detects the mode of the instance it talks to.
       # ----------------------------------------------------------------
       - name: Start servlet app
         env:
           SERVER_PORT: '8080'
+          HTTPBIN_PROXY_HEADERS_ENABLED: 'true'
         run: |
           mkdir -p target
           JAR=$(ls springboot-httpbin/target/springboot-httpbin-*.jar | grep -v '\.original$' | head -n1)
@@ -77,6 +82,7 @@ jobs:
       - name: Start reactive app
         env:
           SERVER_PORT: '8081'
+          HTTPBIN_PROXY_HEADERS_ENABLED: 'true'
         run: |
           mkdir -p target
           JAR=$(ls springboot-httpbin-reactive/target/springboot-httpbin-reactive-*.jar | grep -v '\.original$' | head -n1)
