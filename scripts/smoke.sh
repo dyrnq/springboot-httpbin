@@ -239,6 +239,37 @@ smoke_port() {
 
   expect_status "$port" 200 "${label}: GET /delay/1" /delay/1
   expect_status "$port" 200 "${label}: GET /stream/2" /stream/2
+
+  section "${label} — CORS"
+
+  # A request carrying an Origin must get that origin reflected back
+  # together with Access-Control-Allow-Credentials. The CORS spec forbids
+  # combining the "*" wildcard with credentials, and browsers reject
+  # credentialed responses sent that way.
+  expect_status "$port" 200 "${label}: GET /get with Origin" \
+    -H 'Origin: https://example.com' /get
+  expect_header 'Access-Control-Allow-Origin' 'example.com' \
+    "${label}: Origin reflected back"
+  expect_header 'Access-Control-Allow-Credentials' 'true' \
+    "${label}: credentials allowed"
+  expect_header 'Vary' 'Origin' "${label}: Vary: Origin sent"
+
+  # Without an Origin header the permissive wildcard is kept.
+  expect_status "$port" 200 "${label}: GET /get without Origin" -X GET /get
+  expect_header 'Access-Control-Allow-Origin' '\*' \
+    "${label}: wildcard origin when no Origin header"
+
+  # Preflight must advertise the allowed methods and echo the headers the
+  # browser asked about, otherwise the browser blocks the real request.
+  expect_status "$port" 200 "${label}: OPTIONS preflight" \
+    -X OPTIONS \
+    -H 'Origin: https://example.com' \
+    -H 'Access-Control-Request-Method: PUT' \
+    -H 'Access-Control-Request-Headers: X-Custom' /anything
+  expect_header 'Access-Control-Allow-Methods' 'PUT' \
+    "${label}: preflight allows PUT"
+  expect_header 'Access-Control-Allow-Headers' 'X-Custom' \
+    "${label}: preflight echoes requested headers"
 }
 
 echo "${YELLOW}smoke.sh starting at $(date -Is)${RESET}"
