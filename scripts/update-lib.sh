@@ -2,7 +2,7 @@
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" > /dev/null 2>&1 && pwd -P)
 pushd ${SCRIPT_DIR}/../common/lib >/dev/null 2>&1 || exit 1
 
-version='1.17.0'
+version='1.24.0'
 
 for platform in 'native-osx-aarch64' \
                 'native-osx-x86_64' \
