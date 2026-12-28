@@ -9,11 +9,13 @@ import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.ApplicationListener;
 import org.springframework.core.env.Environment;
 import org.springframework.stereotype.Component;
-import oshi.SystemInfo;
-import oshi.hardware.HardwareAbstractionLayer;
-import oshi.hardware.NetworkIF;
 
-import java.util.List;
+import java.net.Inet4Address;
+import java.net.InetAddress;
+import java.net.NetworkInterface;
+import java.net.SocketException;
+import java.util.Collections;
+import java.util.Enumeration;
 
 @Component
 public class ApplicationReadyListener implements ApplicationListener<ApplicationReadyEvent> {
@@ -28,32 +30,26 @@ public class ApplicationReadyListener implements ApplicationListener<Application
 
     @Override
     public void onApplicationEvent(ApplicationReadyEvent event) {
-        SystemInfo systemInfo = new SystemInfo();
-        HardwareAbstractionLayer hardware = systemInfo.getHardware();
         String serverPort = environment.getProperty("server.port");
         String serverAddress = environment.getProperty("server.address");
         String springMVCServletPath = environment.getProperty("spring.mvc.servlet.path");
-        List<NetworkIF> networkInterfaces = hardware.getNetworkIFs(true);
 
+        try {
+            Enumeration<NetworkInterface> networkInterfaces = NetworkInterface.getNetworkInterfaces();
 
-        for (NetworkIF networkInterface : networkInterfaces) {
-//            System.out.println("Name: " + networkInterface.getName());
-//            System.out.println("Display name: " + networkInterface.getDisplayName());
-//            System.out.println("MAC address: " + networkInterface.getMacaddr());
-//            System.out.println("MTU: " + networkInterface.getMTU());
-//            System.out.println("Speed: " + networkInterface.getSpeed() + " bps");
-//            System.out.println("IPv4 addresses: " + networkInterface.getIPv4addr());
-//            System.out.println("IPv6 addresses: " + networkInterface.getIPv6addr());
-//            System.out.println("---");
+            while (networkInterfaces.hasMoreElements()) {
+                NetworkInterface networkInterface = networkInterfaces.nextElement();
+                boolean printed = false;
 
-            String[] ipv4Addresses = networkInterface.getIPv4addr();
+                for (InetAddress address : Collections.list(networkInterface.getInetAddresses())) {
+                    if (!(address instanceof Inet4Address)) {
+                        continue;
+                    }
 
-            if (ipv4Addresses.length > 0) {
-                for (String ipv4 : ipv4Addresses) {
                     StringBuffer sb = new StringBuffer();
                     sb.append(schema);
                     sb.append("://");
-                    sb.append(ipv4);
+                    sb.append(address.getHostAddress());
                     sb.append(StringUtils.equalsIgnoreCase("80", serverPort) ? "" : (":" + serverPort));
                     sb.append(servletContext.getContextPath());
                     if (springMVCServletPath != null && !"".equalsIgnoreCase(springMVCServletPath) && !"/".equalsIgnoreCase(springMVCServletPath)) {
@@ -63,9 +59,15 @@ public class ApplicationReadyListener implements ApplicationListener<Application
                         }
                     }
                     System.out.print(sb);
+                    printed = true;
                 }
-                System.out.println();
+
+                if (printed) {
+                    System.out.println();
+                }
             }
+        } catch (SocketException e) {
+            logger.warn("unable to enumerate the network interfaces: {}", e.getMessage());
         }
     }
 }
